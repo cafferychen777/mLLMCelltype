@@ -8,8 +8,8 @@ authors:
   - family-names: "Chen"
     given-names: "Jun"
 title: "mLLMCelltype: Multi-LLM consensus framework for cell type annotation"
-version: 2.0.8
-date-released: 2026-08-17
+version: 2.0.9
+date-released: 2026-12-03
 url: "https://github.com/cafferychen777/mLLMCelltype"
 repository-code: "https://github.com/cafferychen777/mLLMCelltype"
 license: MIT

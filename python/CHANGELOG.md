@@ -2,14 +2,11 @@
 
 All notable changes to the Python implementation of mLLMCelltype will be documented in this file.
 
-## [Unreleased]
+## [2.0.9] - 2026-12-03
 
 - Accept any model name for a provider that has a custom base URL, so one OpenAI-compatible gateway can serve models from several vendors in a consensus run.
 - Validate parsed annotations before consensus aggregation: prompt text, instructions, and explanatory passages become `Unknown`, and `metadata["annotation_warnings"]` lists the affected models and clusters.
 - Read Markdown-bold cluster keys such as `**Cluster 1**: T cells`.
-
-## [2.0.9] - 2026-09-24
-
 - Preserve supplied cluster IDs in the annotation prompt instead of suggesting numeric renumbering.
 - Add run-scoped request budgets, cancellation checks, failure metadata, and progress callbacks.
 - Exclude unavailable models from discussion, stop rounds without sufficient responses, and reuse the last consensus evaluation.
