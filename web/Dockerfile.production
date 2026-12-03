@@ -1,5 +1,5 @@
 # Production image for mLLMCelltype Web.
-FROM python:3.11-slim@sha256:00af38ae2ed311628970782e8a2d7f014d8909dbc63cb97bc0a158187f4db045
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
 
 ARG BUILD_TIME="unknown"
 ARG REVISION="unknown"
