@@ -41,13 +41,13 @@ def _resolve_provider(provider: str) -> tuple[str, Callable[..., Any]]:
     return normalized_provider, provider_func
 
 
-def _resolve_model(provider: str, model: str | None) -> str:
+def _resolve_model(provider: str, model: str | None, base_urls: str | dict | None) -> str:
     """Resolve an explicit or provider-default model name."""
     resolved_model = normalize_text(model, "model")
     if not resolved_model:
         resolved_model = get_default_model(provider)
         write_log(f"Using default model for {provider}: {resolved_model}")
-    validate_provider_model_match(provider, resolved_model, "model")
+    validate_provider_model_match(provider, resolved_model, "model", base_urls)
     return resolved_model
 
 
@@ -262,7 +262,7 @@ def annotate_clusters(
             return {cluster_id: unknown for cluster_id in all_clusters}
         return {cluster_id: "Unknown" for cluster_id in all_clusters}
 
-    model = _resolve_model(provider, model)
+    model = _resolve_model(provider, model, base_urls)
 
     # Create prompt
     prompt = create_prompt(
@@ -368,7 +368,7 @@ def get_model_response(
     use_cache = validate_bool(use_cache, "use_cache")
     prompt = normalize_text(prompt, "prompt", required=True)
     provider, provider_func = _resolve_provider(provider)
-    model = _resolve_model(provider, model)
+    model = _resolve_model(provider, model, base_url)
     base_url = resolve_provider_base_url(provider, base_url)
 
     # Check cache

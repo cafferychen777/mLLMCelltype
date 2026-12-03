@@ -192,6 +192,24 @@ result = interactive_consensus_annotation(
 
 For Qwen models, endpoint selection between international and domestic endpoints is handled automatically.
 
+### One gateway for several vendors
+
+An OpenAI-compatible gateway (for example a LiteLLM proxy, OrcaRouter, or an institutional endpoint) can serve models from several vendors with one key. Give the gateway URL as the `openai` base URL and name each model with an explicit provider. A provider with a custom base URL accepts any model name, because the gateway decides which names it serves.
+
+```python
+result = interactive_consensus_annotation(
+    marker_genes=marker_genes,
+    species='human',
+    models=[
+        {'provider': 'openai', 'model': 'gpt-5.5'},
+        {'provider': 'openai', 'model': 'claude-sonnet-4-6'},
+        {'provider': 'openai', 'model': 'gemini-2.5-flash'},
+    ],
+    api_keys={'openai': 'your-gateway-key'},
+    base_urls={'openai': 'http://localhost:4000/v1/chat/completions'}
+)
+```
+
 ## Scanpy/AnnData Integration
 
 ```python

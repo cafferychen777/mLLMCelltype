@@ -154,6 +154,7 @@ def _normalize_api_keys(api_keys: dict[str, str] | None) -> dict[str, str]:
 
 def _normalize_consensus_model_spec(
     consensus_model: str | dict[str, str] | None,
+    base_urls: str | dict[str, str] | None = None,
 ) -> dict[str, str] | None:
     """Normalize and validate consensus_model specification."""
     if consensus_model is None:
@@ -182,7 +183,9 @@ def _normalize_consensus_model_spec(
     if provider_normalized is not None and model_normalized is None:
         model_normalized = get_default_model(provider_normalized)
 
-    validate_provider_model_match(provider_normalized, model_normalized, "consensus_model")
+    validate_provider_model_match(
+        provider_normalized, model_normalized, "consensus_model", base_urls
+    )
 
     return {"provider": provider_normalized, "model": model_normalized}
 
@@ -408,7 +411,10 @@ def _resolve_api_keys_for_models(
     return resolved_keys
 
 
-def _normalize_models_spec(models: Any) -> list[_ResolvedModelSpec]:
+def _normalize_models_spec(
+    models: Any,
+    base_urls: str | dict[str, str] | None = None,
+) -> list[_ResolvedModelSpec]:
     """Parse public model inputs into one canonical internal representation."""
     if not isinstance(models, list) or not models:
         raise ValueError("models must be a non-empty list of model specifications")
@@ -420,7 +426,9 @@ def _normalize_models_spec(models: Any) -> list[_ResolvedModelSpec]:
         if isinstance(item, _ResolvedModelSpec):
             normalized.append(item)
         elif isinstance(item, dict):
-            normalized.append(_normalize_model_spec_dict(item, index, supported_providers))
+            normalized.append(
+                _normalize_model_spec_dict(item, index, supported_providers, base_urls)
+            )
         else:
             normalized.append(_normalize_model_spec_scalar(item, index))
 
@@ -431,6 +439,7 @@ def _normalize_model_spec_dict(
     item: dict[str, str],
     index: int,
     supported_providers: set[str],
+    base_urls: str | dict[str, str] | None = None,
 ) -> _ResolvedModelSpec:
     """Normalize one dict-form model specification."""
     model_name = item.get("model")
@@ -463,11 +472,7 @@ def _normalize_model_spec_dict(
                 f"Supported providers: {sorted(supported_providers)}"
             )
 
-    validate_provider_model_match(
-        provider,
-        model,
-        f"models[{index}]",
-    )
+    validate_provider_model_match(provider, model, f"models[{index}]", base_urls)
     return _ResolvedModelSpec(provider=provider, model=model)
 
 
@@ -1481,7 +1486,7 @@ def check_consensus(
 
     candidate_clusters = _collect_candidate_clusters_from_raw_predictions(predictions)
     api_keys = _normalize_api_keys(api_keys)
-    consensus_model_dict = _normalize_consensus_model_spec(consensus_model)
+    consensus_model_dict = _normalize_consensus_model_spec(consensus_model, base_urls)
     predictions = _normalize_predictions(predictions)
 
     # Filter out models with empty results, but keep models with valid annotations.
@@ -1673,7 +1678,7 @@ def check_consensus_for_discussion_round(
         return DEFAULT_CONSENSUS_RESULT.copy()
 
     api_keys = _normalize_api_keys(api_keys)
-    consensus_model_dict = _normalize_consensus_model_spec(consensus_model)
+    consensus_model_dict = _normalize_consensus_model_spec(consensus_model, base_urls)
 
     primary_provider, primary_model, primary_api_key = _resolve_consensus_provider(
         consensus_model_dict, api_keys
@@ -2263,10 +2268,10 @@ def process_controversial_clusters(
             "model_predictions must be a dict mapping model name to cluster predictions"
         )
 
-    resolved_models = _normalize_models_spec(models)
+    resolved_models = _normalize_models_spec(models, base_urls)
 
     api_keys = _normalize_api_keys(api_keys)
-    consensus_model_dict = _normalize_consensus_model_spec(consensus_model)
+    consensus_model_dict = _normalize_consensus_model_spec(consensus_model, base_urls)
     api_keys = _ensure_consensus_model_api_key(api_keys, consensus_model_dict)
 
     # Normalize cluster keys for consistent lookups.
@@ -2567,6 +2572,7 @@ def _prepare_interactive_annotation_context(
     models: list[str | dict[str, str]] | None,
     api_keys: dict[str, str] | None,
     consensus_model: str | dict[str, str] | None,
+    base_urls: str | dict[str, str] | None,
     clusters_to_analyze: list[str] | None,
     consensus_threshold: float,
     entropy_threshold: float,
@@ -2580,7 +2586,7 @@ def _prepare_interactive_annotation_context(
     dict[str, str] | None,
 ]:
     """Prepare normalized context for interactive consensus orchestration."""
-    resolved_models = _normalize_models_spec(models)
+    resolved_models = _normalize_models_spec(models, base_urls)
 
     metadata = _build_metadata(
         models=models,
@@ -2600,7 +2606,7 @@ def _prepare_interactive_annotation_context(
     )
 
     resolved_api_keys = _resolve_api_keys_for_models(resolved_models, api_keys)
-    consensus_model_dict = _normalize_consensus_model_spec(consensus_model)
+    consensus_model_dict = _normalize_consensus_model_spec(consensus_model, base_urls)
     resolved_api_keys = _ensure_consensus_model_api_key(resolved_api_keys, consensus_model_dict)
 
     return metadata, marker_genes_filtered, resolved_models, resolved_api_keys, consensus_model_dict
@@ -2793,6 +2799,7 @@ def interactive_consensus_annotation(
                 models=models,
                 api_keys=api_keys,
                 consensus_model=consensus_model,
+                base_urls=base_urls,
                 clusters_to_analyze=clusters_to_analyze,
                 consensus_threshold=consensus_threshold,
                 entropy_threshold=entropy_threshold,
