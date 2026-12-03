@@ -271,6 +271,28 @@ class TestAnnotation:
 
         provider_mock.assert_not_called()
 
+    def test_get_model_response_routes_any_model_name_to_custom_base_url(self):
+        """A custom endpoint receives the model name unchanged."""
+        provider_mock = MagicMock(return_value="Cluster 1: T cells")
+        gateway_url = "http://localhost:4000/v1/chat/completions"
+        with patch.dict(
+            "mllmcelltype.annotate.PROVIDER_FUNCTIONS",
+            {"openai": provider_mock},
+            clear=True,
+        ):
+            get_model_response(
+                prompt="Test prompt",
+                provider="openai",
+                model="claude-opus-4-7",
+                api_key="test-key",
+                use_cache=False,
+                base_url=gateway_url,
+            )
+
+        provider_mock.assert_called_once()
+        assert provider_mock.call_args.args[1] == "claude-opus-4-7"
+        assert gateway_url in provider_mock.call_args.args
+
     def test_annotate_clusters_rejects_known_provider_model_mismatch(self):
         """Direct annotation follows the same provider/model contract as consensus."""
         provider_mock = MagicMock(return_value=["Cluster 1: T cells"])

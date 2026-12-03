@@ -276,6 +276,25 @@ class TestConsensus:
         )
         assert result == {"provider": "openrouter", "model": "gpt-5.5"}
 
+    def test_custom_base_url_skips_mismatch_guard(self):
+        """A custom endpoint is a gateway; it decides which model names it serves."""
+        gateway = {"openai": "http://localhost:4000/v1/chat/completions"}
+        spec = {"provider": "openai", "model": "claude-sonnet-4-6"}
+
+        assert _normalize_consensus_model_spec(spec, gateway) == spec
+        resolved = _normalize_models_spec([spec], gateway)
+        assert [(m.provider, m.model) for m in resolved] == [("openai", "claude-sonnet-4-6")]
+
+    def test_custom_base_url_for_another_provider_keeps_mismatch_guard(self):
+        """The guard still applies to a provider that uses its default endpoint."""
+        other_provider = {"anthropic": "http://localhost:4000/v1/messages"}
+        spec = {"provider": "openai", "model": "claude-sonnet-4-6"}
+
+        with pytest.raises(ValueError, match="provider/model mismatch"):
+            _normalize_consensus_model_spec(spec, other_provider)
+        with pytest.raises(ValueError, match=r"models\[0\] provider/model mismatch"):
+            _normalize_models_spec([spec], other_provider)
+
     def test_interactive_models_reject_known_provider_model_mismatch(self):
         """Test initial model specs enforce the same provider/model consistency rule."""
         with pytest.raises(ValueError, match=r"models\[0\] provider/model mismatch"):

@@ -5,6 +5,7 @@ from collections.abc import Callable
 
 from . import providers as provider_runtime
 from .config import PROVIDER_CONFIGS, get_supported_providers
+from .url_utils import resolve_provider_base_url
 from .validation import normalize_text
 
 ProviderFunction = Callable[..., list[str] | str]
@@ -92,13 +93,20 @@ def get_provider(model: str) -> str:
     )
 
 
-def validate_provider_model_match(provider: str, model: str, field_name: str) -> None:
+def validate_provider_model_match(
+    provider: str,
+    model: str,
+    field_name: str,
+    base_urls: str | dict | None = None,
+) -> None:
     """Reject model names that clearly belong to a different provider.
 
     Unknown model families remain valid for custom or newly released models.
     OpenRouter is exempt because it intentionally routes models from other providers.
+    A provider with a custom base URL is exempt for the same reason: the endpoint
+    is a gateway or self-hosted server, and it decides which model names it serves.
     """
-    if provider == "openrouter":
+    if provider == "openrouter" or resolve_provider_base_url(provider, base_urls):
         return
 
     try:
