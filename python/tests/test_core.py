@@ -1300,6 +1300,32 @@ def test_format_results_handles_issue_12_free_model_output_patterns():
     assert any("Cluster_3" in msg for msg in warning_messages)
 
 
+def test_format_results_reads_markdown_bold_cluster_keys():
+    """Bold cluster keys are labels, not annotation text."""
+    clusters = ["Cluster_1", "Cluster_2", "Cluster_3"]
+    lines = ["**Cluster_1**: T cells", "**Cluster_2:** B cells", "- **Cluster_3**: NK cells"]
+    assert format_results(lines, clusters) == {
+        "Cluster_1": "T cells",
+        "Cluster_2": "B cells",
+        "Cluster_3": "NK cells",
+    }
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Epithelial cells (e.g. AT2 cells)",
+        "T cells vs. NK cells",
+        "Proliferating cells (S phase). Likely T cells",
+        "Doublets (T cells + B cells)?",
+        "1. AT1 cells",
+    ],
+)
+def test_validate_cell_type_label_keeps_abbreviations_and_ordinals(label):
+    """Abbreviation periods, ordinals, and a trailing question mark are not prose."""
+    assert validate_cell_type_label(label) == (label, None)
+
+
 # Test format_discussion_report function
 def test_format_discussion_report_basic():
     """Test basic functionality of format_discussion_report."""

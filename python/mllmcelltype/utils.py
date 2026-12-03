@@ -100,7 +100,6 @@ EXPLANATORY_PROSE_PATTERNS = (
         r"not enough information|insufficient (?:data|information|markers))\b"
     ),
 )
-MULTI_SENTENCE_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
 
 
 def is_missing_value(value: Any) -> bool:
@@ -219,10 +218,6 @@ def validate_cell_type_label(value: Any) -> tuple[str, str | None]:
         return "Unknown", "explanatory_prose"
     if cleaned.endswith((":", "\uff1a")):
         return "Unknown", "header_or_preamble"
-    if cleaned.endswith(("?", "!")):
-        return "Unknown", "explanatory_prose"
-    if MULTI_SENTENCE_PATTERN.search(cleaned):
-        return "Unknown", "explanatory_prose"
 
     words = cleaned.split()
     if len(cleaned) > MAX_CELL_TYPE_LABEL_LENGTH or len(words) > MAX_CELL_TYPE_LABEL_WORDS:
@@ -703,15 +698,7 @@ def _parse_labeled_annotation_line(line: str) -> tuple[str, str] | None:
     for pattern in LABELED_ANNOTATION_PATTERNS:
         match = re.match(pattern, unwrapped)
         if match:
-            key = match.group(1).strip()
-            value = match.group(2).strip()
-            for marker in ("**", "__"):
-                if key.startswith(marker) and value.startswith(marker):
-                    key = key[len(marker) :].strip()
-                    value = value[len(marker) :].strip()
-                    break
-            key = _unwrap_markdown_emphasis(key)
-            return key, value
+            return _unwrap_markdown_emphasis(match.group(1).strip()), match.group(2).strip()
     return None
 
 
@@ -885,7 +872,10 @@ def _normalize_result_lines(results: Any) -> list[str]:
         raw_lines = []
     else:
         raw_lines = [str(results)]
-    return [line.strip() for line in raw_lines if line.strip()]
+    # Markdown bold markers carry no annotation content; dropping them here lets
+    # every parse path read "**Cluster 1**: T cells" and "**Cluster 1:** T cells".
+    lines = (line.replace("**", "").strip() for line in raw_lines)
+    return [line for line in lines if line]
 
 
 def _extract_json_document(lines: list[str]) -> Any | None:
