@@ -29,10 +29,25 @@ class AnnotationExecution:
     phase: str = "annotation"
     cluster: str | None = None
     round: int | None = None
+    current_model: str | None = None
     unavailable: dict[str, str] = field(default_factory=dict)
+    invalid_annotations: dict[str, dict[str, str]] = field(default_factory=dict)
     completed_calls: int = 0
     use_cache: bool = True
     consensus_candidates: list[tuple[str, str]] = field(default_factory=list)
+
+    def record_invalid_annotation(
+        self,
+        cluster_id: str,
+        reason: str,
+        *,
+        model: str | None = None,
+    ) -> None:
+        """Record a rejected malformed annotation for warning reporting."""
+        target_model = model or self.current_model
+        if not target_model:
+            return
+        self.invalid_annotations.setdefault(target_model, {}).setdefault(str(cluster_id), reason)
 
     def remaining(self) -> float:
         if self.should_cancel is not None and self.should_cancel():
@@ -113,6 +128,8 @@ def track_model_call(function):
         if key in run.unavailable:
             raise RuntimeError(f"Model {key} is unavailable for this run")
         run.emit("model_started", model=key)
+        previous_model = run.current_model
+        run.current_model = key
         try:
             result = function(*args, **kwargs)
         except AnnotationStopped:
@@ -122,6 +139,8 @@ def track_model_call(function):
             run.unavailable[key] = type(error).__name__
             run.emit("model_failed", model=key, error=type(error).__name__)
             raise
+        finally:
+            run.current_model = previous_model
         run.completed_calls += 1
         run.emit("model_completed", model=key)
         return result

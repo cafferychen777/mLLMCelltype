@@ -399,6 +399,7 @@ function initializeVueApp() {
                     phaseStarting: 'Starting',
                     completedCalls: 'Completed model calls',
                     unavailableModels: 'Models unavailable during this run; results may be partial',
+                    malformedModelOutputs: 'Invalid or malformed model output was normalized to Unknown for the following models and clusters',
                     processingError: 'Processing Error',
 
                     // Status
@@ -632,6 +633,7 @@ function initializeVueApp() {
                     phaseStarting: '开始',
                     completedCalls: '已完成的模型调用',
                     unavailableModels: '本次运行中不可用的模型；结果可能不完整',
+                    malformedModelOutputs: '以下模型和簇的无效或格式错误输出已标准化为 Unknown',
                     processingError: '处理错误',
 
                     // Status

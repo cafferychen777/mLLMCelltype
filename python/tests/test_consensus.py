@@ -2592,6 +2592,148 @@ class TestConsensus:
                 use_cache=False,
             )
 
+    def test_check_consensus_rejects_malformed_prompt_and_prose_before_aggregation(self):
+        """Regression (#75): prompt leakage and prose are excluded before consensus voting."""
+        predictions = {
+            "openrouter:meta-llama/llama-4-scout:free": {
+                "Cluster_1": (
+                    "**Based on the provided marker genes for each cluster, I'll assign "
+                    "the most likely cell type to each cluster. Here are the assignments:**"
+                ),
+                "Cluster_2": "**Not provided**",
+                "Cluster_3": "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)",
+            },
+            "openrouter:google/gemma-3-27b-it:free": {
+                "Cluster_1": "Skeletal Muscle Fiber",
+                "Cluster_2": "Fast-twitch skeletal muscle cells (Type IIX)",
+                "Cluster_3": "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)",
+            },
+            "openrouter:qwen/qwen-2.5-72b-instruct:free": {
+                "Cluster_1": "**[N/A]**",
+                "Cluster_2": "Fast-twitch skeletal muscle cells (Type IIX)",
+                "Cluster_3": "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)",
+            },
+        }
+
+        consensus, proportion, entropy, controversial = check_consensus(
+            predictions,
+            consensus_threshold=0.7,
+            entropy_threshold=1.0,
+            api_keys={},
+        )
+
+        assert consensus["Cluster_1"] == "Skeletal Muscle Fiber"
+        assert consensus["Cluster_2"] == "Fast-twitch skeletal muscle cells (Type IIX)"
+        assert consensus["Cluster_3"] == "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)"
+        assert proportion["Cluster_1"] == DEFAULT_FALLBACK_CONSENSUS_PROPORTION
+        assert proportion["Cluster_2"] == 1.0
+        assert entropy["Cluster_2"] == 0.0
+        assert proportion["Cluster_3"] == 1.0
+        assert entropy["Cluster_3"] == 0.0
+        assert controversial == ["Cluster_1"]
+
+    @patch("mllmcelltype.consensus.annotate_clusters")
+    def test_interactive_consensus_annotation_normalizes_malformed_output_and_emits_warning(
+        self,
+        mock_annotate_clusters,
+    ):
+        """Regression (#75): malformed model output is normalized to Unknown with a warning."""
+
+        def fake_annotate(**kwargs):
+            model = kwargs["model"]
+            if model == "meta-llama/llama-4-scout:free":
+                return {
+                    "Cluster_1": (
+                        "**Based on the provided marker genes for each cluster, I'll assign "
+                        "the most likely cell type to each cluster. Here are the assignments:**"
+                    ),
+                    "Cluster_2": "Fast-twitch skeletal muscle cells (Type IIX)",
+                }
+            return {
+                "Cluster_1": "Skeletal Muscle Fiber",
+                "Cluster_2": "Fast-twitch skeletal muscle cells (Type IIX)",
+            }
+
+        mock_annotate_clusters.side_effect = fake_annotate
+
+        result = interactive_consensus_annotation(
+            marker_genes={
+                "Cluster_1": ["MYH1", "MB"],
+                "Cluster_2": ["MYH4", "ACTN3"],
+            },
+            species="mouse",
+            tissue="skeletal muscle",
+            models=[
+                {"provider": "openrouter", "model": "meta-llama/llama-4-scout:free"},
+                {"provider": "openrouter", "model": "google/gemma-3-27b-it:free"},
+            ],
+            api_keys={"openrouter": "test-key"},
+            use_cache=False,
+        )
+
+        assert result["consensus"]["Cluster_1"] == "Skeletal Muscle Fiber"
+        assert result["consensus"]["Cluster_2"] == "Fast-twitch skeletal muscle cells (Type IIX)"
+        assert (
+            result["model_annotations"]["openrouter:meta-llama/llama-4-scout:free"]["Cluster_1"]
+            == "Unknown"
+        )
+        warnings = result["metadata"]["annotation_warnings"]
+        assert len(warnings) == 1
+        assert warnings[0]["model"] == "openrouter:meta-llama/llama-4-scout:free"
+        assert warnings[0]["clusters"] == ["Cluster_1"]
+        assert "Cluster_1" in warnings[0]["message"]
+        assert "meta-llama/llama-4-scout:free" in warnings[0]["message"]
+
+    @patch("mllmcelltype.consensus.annotate_clusters")
+    def test_interactive_consensus_annotation_excludes_model_with_only_malformed_output(
+        self,
+        mock_annotate_clusters,
+    ):
+        """Regression (#75): a model returning only prompt/prose is excluded and warned."""
+
+        def fake_annotate(**kwargs):
+            if kwargs["model"] == "bad-free-model":
+                return {
+                    "Cluster_1": (
+                        "You are an expert single-cell RNA-seq analyst specializing in "
+                        "cell type annotation."
+                    ),
+                    "Cluster_2": (
+                        "Please assign the most likely cell type to each cluster based on "
+                        "the marker genes."
+                    ),
+                }
+            return {
+                "Cluster_1": "CD4+ central memory T cells (CCR7+/IL7R+)",
+                "Cluster_2": "B cells",
+            }
+
+        mock_annotate_clusters.side_effect = fake_annotate
+
+        result = interactive_consensus_annotation(
+            marker_genes={"Cluster_1": ["CD3D", "IL7R"], "Cluster_2": ["MS4A1", "CD79A"]},
+            species="human",
+            models=[
+                {"provider": "openrouter", "model": "bad-free-model"},
+                {"provider": "openrouter", "model": "good-model"},
+            ],
+            api_keys={"openrouter": "test-key"},
+            use_cache=False,
+        )
+
+        assert result["consensus"] == {
+            "Cluster_1": "CD4+ central memory T cells (CCR7+/IL7R+)",
+            "Cluster_2": "B cells",
+        }
+        assert "openrouter:bad-free-model" not in result["model_annotations"]
+        assert result["metadata"]["model_failures"]["openrouter:bad-free-model"] == (
+            "NoUsableAnnotations"
+        )
+        warnings = result["metadata"]["annotation_warnings"]
+        assert len(warnings) == 1
+        assert warnings[0]["model"] == "openrouter:bad-free-model"
+        assert warnings[0]["clusters"] == ["Cluster_1", "Cluster_2"]
+
 
 if __name__ == "__main__":
     pytest.main(["-xvs", __file__])

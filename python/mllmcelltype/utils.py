@@ -17,6 +17,7 @@ import pandas as pd
 from dotenv import dotenv_values
 
 from .config import get_api_key_env_var
+from .execution import current_execution
 from .logger import write_log
 from .validation import normalize_text, validate_bool
 
@@ -31,6 +32,14 @@ UNKNOWN_ANNOTATION_TOKENS = {
     "-",
     "--",
     "inconclusive",
+    "not provided",
+    "data not provided",
+    "no data",
+    "no data provided",
+    "no markers provided",
+    "no marker genes provided",
+    "not available",
+    "not specified",
 }
 UNKNOWN_WITH_CONTEXT_PATTERN = re.compile(r"(?i)^unknown(?:\s*[\(\[\{].*[\)\]\}])?$")
 INCONCLUSIVE_WITH_CONTEXT_PATTERN = re.compile(r"(?i)^inconclusive(?:\s*[\(\[\{].*[\)\]\}])?$")
@@ -38,6 +47,60 @@ ERROR_ANNOTATION_PATTERN = re.compile(r"(?i)^error(?:\s*:\s*.*|\s*\(.*\))?$")
 CACHE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CACHE_VERSION = "1.0"
 CACHE_ENVELOPE_KEYS = frozenset({"version", "timestamp", "data"})
+MAX_CELL_TYPE_LABEL_LENGTH = 120
+MAX_CELL_TYPE_LABEL_WORDS = 16
+EMBEDDED_CLUSTER_PREFIX_PATTERN = re.compile(r"(?i)^cluster[\s_]+[A-Za-z0-9_.-]+\s*(?::|\uFF1A)")
+PLACEHOLDER_LABEL_PATTERN = re.compile(
+    r"(?i)^(?:<[^>]{1,60}>|\[(?:cell\s*type|insert\b[^\]]*|placeholder|tbd|todo)\]|tbd|todo|\?)$"
+)
+PROMPT_LEAKAGE_PATTERNS = (
+    re.compile(r"(?i)\byou are an expert\b"),
+    re.compile(r"(?i)\bi need you to\b"),
+    re.compile(r"(?i)\bbelow is a list of\b"),
+    re.compile(r"(?i)\bplease\s+(?:assign|provide|identify|return|specify|note)\b"),
+    re.compile(r"(?i)\breturn\s+(?:one line|a single|only)\b"),
+    re.compile(r"(?i)\bin the order shown\b"),
+    re.compile(r"(?i)\bcopy each input cluster\b"),
+    re.compile(r"(?i)\bnever renumber\b"),
+    re.compile(r"(?i)\bonly provide the cell type\b"),
+    re.compile(r"(?i)\bbe concise\b"),
+    re.compile(r"(?i)\bsome clusters can be a mixture\b"),
+    re.compile(r"(?i)\bmarker genes for each cluster\b"),
+    re.compile(r"(?i)\bmost likely cell type\b"),
+    re.compile(r"(?i)\busing this format\b"),
+    re.compile(r"(?i)\bdo not include markdown\b"),
+    re.compile(r"(?i)\bexact input cluster\b"),
+    re.compile(r"(?i)\bjson\s+(?:object|array)\b"),
+    re.compile(r"(?i)\bcluster\s*<[^>]+>"),
+    re.compile(r"(?i)<\s*cell\s*type\s*>"),
+)
+EXPLANATORY_PROSE_PATTERNS = (
+    re.compile(
+        r"(?i)(?:^|\b)(?:here are|here is|below are|the following are)\s+"
+        r"(?:the\s+)?(?:cell\s*type\s+)?(?:annotations?|assignments?|predictions?|"
+        r"results?|identifications?|classifications?|labels?)\b"
+    ),
+    re.compile(
+        r"(?i)\bbased on (?:the )?(?:provided |given )?(?:marker genes?|markers|expression|data)\b"
+    ),
+    re.compile(
+        r"(?i)(?:^i am\b|\b(?:i'll|i will|i can|i cannot|i can't|i'm|"
+        r"i am (?:an?|unable|sorry|assigning|not|going|here)|"
+        r"let me|we can|we examine|as an ai)\b)"
+    ),
+    re.compile(
+        r"(?i)\b(?:to determine|in order to|"
+        r"this cluster (?:is|appears|expresses|likely|represents|shows|contains)|"
+        r"these (?:markers?|genes?) (?:indicate|suggest|are))\b"
+    ),
+    re.compile(r"(?i)\b(?:therefore|however|furthermore|additionally|in summary|in conclusion)\b"),
+    re.compile(
+        r"(?i)\b(?:sorry|apologies|cannot determine|"
+        r"unable to (?:determine|identify|annotate)|"
+        r"not enough information|insufficient (?:data|information|markers))\b"
+    ),
+)
+MULTI_SENTENCE_PATTERN = re.compile(r"[.!?]\s+[A-Z]")
 
 
 def is_missing_value(value: Any) -> bool:
@@ -51,16 +114,45 @@ def is_missing_value(value: Any) -> bool:
     return False
 
 
+def _unwrap_markdown_emphasis(text: str) -> str:
+    """Strip balanced outer markdown emphasis/code wrappers around text."""
+    normalized = text.strip()
+    while normalized:
+        changed = False
+        for marker in ("**", "__", "`", "*"):
+            if marker == "*" and normalized.startswith("* "):
+                continue
+            marker_len = len(marker)
+            if (
+                len(normalized) > 2 * marker_len
+                and normalized.startswith(marker)
+                and normalized.endswith(marker)
+            ):
+                normalized = normalized[marker_len:-marker_len].strip()
+                changed = True
+                break
+        if not changed:
+            break
+    return normalized
+
+
 def _unwrap_balanced_wrappers(text: str) -> str:
-    """Strip one or more balanced wrapper pairs around text."""
+    """Strip one or more balanced bracket, quote, or markdown wrapper pairs."""
     wrapper_pairs = {"[": "]", "(": ")", "{": "}", '"': '"', "'": "'"}
     normalized = text.strip()
-    while (
-        len(normalized) >= 2
-        and normalized[0] in wrapper_pairs
-        and normalized[-1] == wrapper_pairs[normalized[0]]
-    ):
-        normalized = normalized[1:-1].strip()
+    while normalized:
+        unwrapped_markdown = _unwrap_markdown_emphasis(normalized)
+        if unwrapped_markdown != normalized:
+            normalized = unwrapped_markdown
+            continue
+        if (
+            len(normalized) >= 2
+            and normalized[0] in wrapper_pairs
+            and normalized[-1] == wrapper_pairs[normalized[0]]
+        ):
+            normalized = normalized[1:-1].strip()
+            continue
+        break
     return normalized
 
 
@@ -88,6 +180,57 @@ def normalize_annotation(value: Any) -> str:
     if is_unknown_annotation(value):
         return "Unknown"
     return str(value).strip()
+
+
+def validate_cell_type_label(value: Any) -> tuple[str, str | None]:
+    """Validate a candidate cell-type label and reject prompt leakage or prose.
+
+    Reuses the core ``normalize_annotation`` / ``is_unknown_annotation`` contract
+    and enforces bounded cell-type checks before consensus aggregation.
+
+    Returns:
+        tuple[str, str | None]: ``(label, rejection_reason)``. Valid labels and
+        canonical Unknown sentinels return ``rejection_reason=None``. Rejected
+        malformed outputs normalize to ``"Unknown"`` with a concise reason code.
+    """
+    normalized = normalize_annotation(value)
+    if normalized == "Unknown":
+        return "Unknown", None
+
+    cleaned = _unwrap_markdown_emphasis(normalized)
+    if is_unknown_annotation(cleaned):
+        return "Unknown", None
+
+    if "\n" in cleaned or "\r" in cleaned:
+        return "Unknown", "multiline_text"
+    if "```" in cleaned:
+        return "Unknown", "code_block"
+    if (cleaned.startswith("{") and cleaned.endswith("}") and ":" in cleaned) or (
+        cleaned.startswith("[") and cleaned.endswith("]") and "{" in cleaned
+    ):
+        return "Unknown", "structured_payload"
+    if PLACEHOLDER_LABEL_PATTERN.match(cleaned):
+        return "Unknown", "placeholder_text"
+    if EMBEDDED_CLUSTER_PREFIX_PATTERN.match(cleaned):
+        return "Unknown", "malformed_cluster_prefix"
+    if any(pattern.search(cleaned) for pattern in PROMPT_LEAKAGE_PATTERNS):
+        return "Unknown", "prompt_leakage"
+    if any(pattern.search(cleaned) for pattern in EXPLANATORY_PROSE_PATTERNS):
+        return "Unknown", "explanatory_prose"
+    if cleaned.endswith((":", "\uff1a")):
+        return "Unknown", "header_or_preamble"
+    if cleaned.endswith(("?", "!")):
+        return "Unknown", "explanatory_prose"
+    if MULTI_SENTENCE_PATTERN.search(cleaned):
+        return "Unknown", "explanatory_prose"
+
+    words = cleaned.split()
+    if len(cleaned) > MAX_CELL_TYPE_LABEL_LENGTH or len(words) > MAX_CELL_TYPE_LABEL_WORDS:
+        return "Unknown", "exceeds_length_limit"
+    if cleaned.endswith(".") and len(words) >= 8:
+        return "Unknown", "explanatory_prose"
+
+    return cleaned, None
 
 
 def cluster_sort_key(cluster_id: str) -> tuple[int, int, str]:
@@ -555,10 +698,20 @@ LABELED_ANNOTATION_PATTERNS = (
 
 def _parse_labeled_annotation_line(line: str) -> tuple[str, str] | None:
     """Parse an explicitly cluster-labeled annotation line."""
+    candidate = re.sub(r"^\s*[-*]\s+", "", line)
+    unwrapped = _unwrap_markdown_emphasis(candidate)
     for pattern in LABELED_ANNOTATION_PATTERNS:
-        match = re.match(pattern, line)
+        match = re.match(pattern, unwrapped)
         if match:
-            return match.group(1).strip(), match.group(2).strip()
+            key = match.group(1).strip()
+            value = match.group(2).strip()
+            for marker in ("**", "__"):
+                if key.startswith(marker) and value.startswith(marker):
+                    key = key[len(marker) :].strip()
+                    value = value[len(marker) :].strip()
+                    break
+            key = _unwrap_markdown_emphasis(key)
+            return key, value
     return None
 
 
@@ -666,24 +819,49 @@ def _store_preferred_annotation(
     target: dict[str, str],
     cluster_id: str,
     raw_annotation: Any,
+    *,
+    rejected: dict[str, str] | None = None,
 ) -> None:
     """Store the first annotation, allowing a known label to replace Unknown."""
-    annotation = normalize_annotation(raw_annotation)
+    annotation, rejection_reason = validate_cell_type_label(raw_annotation)
     existing = target.get(cluster_id)
     if existing is None or (existing == "Unknown" and annotation != "Unknown"):
         target[cluster_id] = annotation
+    if rejected is not None:
+        if target.get(cluster_id) != "Unknown":
+            rejected.pop(cluster_id, None)
+        elif rejection_reason is not None:
+            rejected.setdefault(cluster_id, rejection_reason)
+
+
+def _record_rejected_annotations(rejected: dict[str, str]) -> None:
+    """Log and report rejected malformed cluster annotations."""
+    if not rejected:
+        return
+    execution = current_execution()
+    for cluster_id in sorted(rejected, key=cluster_sort_key):
+        reason = rejected[cluster_id]
+        write_log(
+            f"Rejected malformed annotation for cluster '{cluster_id}' ({reason}); "
+            "normalized to Unknown",
+            level="warning",
+        )
+        if execution is not None:
+            execution.record_invalid_annotation(cluster_id, reason)
 
 
 def _resolve_annotation_pairs(
     pairs: Iterable[tuple[Any, Any]],
     cluster_lookup: dict[str, str],
+    *,
+    rejected: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Resolve raw cluster/annotation pairs using one shared conflict policy."""
     resolved: dict[str, str] = {}
     for raw_cluster_id, raw_annotation in pairs:
         cluster_id = _resolve_result_cluster(raw_cluster_id, cluster_lookup)
         if cluster_id:
-            _store_preferred_annotation(resolved, cluster_id, raw_annotation)
+            _store_preferred_annotation(resolved, cluster_id, raw_annotation, rejected=rejected)
     return resolved
 
 
@@ -835,6 +1013,8 @@ def _parse_labeled_annotations(
     lines: list[str],
     cluster_lookup: dict[str, str],
     expected_count: int,
+    *,
+    rejected: dict[str, str] | None = None,
 ) -> tuple[dict[str, str], bool]:
     """Parse explicitly cluster-labeled lines.
 
@@ -866,7 +1046,7 @@ def _parse_labeled_annotations(
         cluster_id = _resolve_result_cluster(key, cluster_lookup)
         if cluster_id is not None:
             resolved_clusters.add(cluster_id)
-            _store_preferred_annotation(labeled, cluster_id, value)
+            _store_preferred_annotation(labeled, cluster_id, value, rejected=rejected)
         elif _looks_like_cluster_ref(key):
             has_unresolved_cluster_ref = True
         # else: a stray word-keyed colon line (Summary:, Neurons: excitatory)
@@ -920,17 +1100,21 @@ def format_results(
         return _format_reasoning_results(results, clusters, cluster_lookup)
 
     if isinstance(results, dict):
-        resolved = _resolve_annotation_pairs(results.items(), cluster_lookup)
+        rejected: dict[str, str] = {}
+        resolved = _resolve_annotation_pairs(results.items(), cluster_lookup, rejected=rejected)
+        _record_rejected_annotations(rejected)
         write_log("Parsed response from dictionary format", level="info")
         return _complete_cluster_annotations(resolved, clusters)
 
     lines = _normalize_result_lines(results)
     expected_count = len(set(map(str, clusters)))
 
+    labeled_rejected: dict[str, str] = {}
     labeled, is_labeled_response = _parse_labeled_annotations(
-        lines, cluster_lookup, expected_count
+        lines, cluster_lookup, expected_count, rejected=labeled_rejected
     )
     if is_labeled_response:
+        _record_rejected_annotations(labeled_rejected)
         if len(labeled) == expected_count:
             write_log("Successfully parsed labeled response", level="info")
         else:
@@ -942,11 +1126,14 @@ def format_results(
         return _complete_cluster_annotations(labeled, clusters)
 
     json_payload = _extract_json_document(lines)
+    json_rejected: dict[str, str] = {}
     json_annotations = _resolve_annotation_pairs(
         _json_annotation_pairs(json_payload),
         cluster_lookup,
+        rejected=json_rejected,
     )
     if json_annotations:
+        _record_rejected_annotations(json_rejected)
         if len(json_annotations) == expected_count:
             write_log("Successfully parsed JSON response", level="info")
         else:
@@ -979,11 +1166,16 @@ def format_results(
             level="warning",
         )
 
-    positional = {
-        str(cluster): normalize_annotation(contents[index])
-        for index, cluster in enumerate(clusters)
-        if index < len(contents)
-    }
+    positional: dict[str, str] = {}
+    positional_rejected: dict[str, str] = {}
+    for index, cluster in enumerate(clusters):
+        if index < len(contents):
+            cluster_id = str(cluster)
+            annotation, rejection_reason = validate_cell_type_label(contents[index])
+            positional[cluster_id] = annotation
+            if rejection_reason is not None:
+                positional_rejected[cluster_id] = rejection_reason
+    _record_rejected_annotations(positional_rejected)
     write_log("Parsed response as line-by-line format", level="info")
     return _complete_cluster_annotations(positional, clusters)
 
