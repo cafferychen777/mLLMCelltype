@@ -2927,6 +2927,19 @@ def process_annotation(
                     "Memory cleanup requested after task %s: %s", task_id, reason
                 )
 
+        annotation_warnings = formatted_results.get("metadata", {}).get(
+            "annotation_warnings", []
+        )
+        if annotation_warnings:
+            for warning in annotation_warnings:
+                logger.warning(
+                    "Annotation task %s warning: %s",
+                    task_id,
+                    warning.get("message", warning)
+                    if isinstance(warning, dict)
+                    else warning,
+                )
+
         logger.info(
             "Annotation task %s completed with %s consensus annotations",
             task_id,
@@ -3055,6 +3068,22 @@ def create_annotation_log_content(results, task):
             f"{cluster_id}: {cell_type} (confidence: {score:.3f}, entropy: {entropy_val:.3f})"
         )
     lines.append("")
+
+    # Annotation warnings
+    annotation_warnings = results.get("metadata", {}).get("annotation_warnings", [])
+    if annotation_warnings:
+        lines.append("ANNOTATION WARNINGS:")
+        lines.append("-" * 40)
+        for warning in annotation_warnings:
+            if isinstance(warning, dict):
+                message = warning.get("message") or (
+                    f"{warning.get('model', 'Unknown model')}: "
+                    f"{', '.join(str(c) for c in warning.get('clusters', []))}"
+                )
+                lines.append(f"- {message}")
+            else:
+                lines.append(f"- {warning}")
+        lines.append("")
 
     # Model annotations
     model_annotations = results.get("model_annotations", {})

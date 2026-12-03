@@ -27,6 +27,7 @@ from mllmcelltype.utils import (
     normalize_marker_genes_keys,
     parse_marker_genes,
     save_to_cache,
+    validate_cell_type_label,
 )
 
 
@@ -1158,12 +1159,171 @@ def test_normalize_annotation_maps_unknown_like_values_to_unknown():
     """Test annotation normalization maps unknown-like values to canonical Unknown."""
     assert normalize_annotation("unknown") == "Unknown"
     assert normalize_annotation(" [unknown] ") == "Unknown"
+    assert normalize_annotation("**[N/A]**") == "Unknown"
+    assert normalize_annotation("**Not provided**") == "Unknown"
+    assert normalize_annotation("[data not provided]") == "Unknown"
     assert normalize_annotation("inconclusive") == "Unknown"
     assert normalize_annotation("Inconclusive (no consensus)") == "Unknown"
     assert normalize_annotation(pd.NA) == "Unknown"
     assert normalize_annotation("Error: temporary outage") == "Unknown"
     assert normalize_annotation("Error-prone T cells") == "Error-prone T cells"
     assert normalize_annotation("CD4+ T cells") == "CD4+ T cells"
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Fast-twitch skeletal muscle cells (Type IIX)",
+        "Fast-twitch oxidative skeletal muscle cells (Type IIA)",
+        "Fast-twitch glycolytic skeletal muscle cells (Type IIB)",
+        "Muscle spindle/Myotendinous junction cells",
+        "Neuromuscular junction-associated cells",
+        "Neural Crest-Derived Cells",
+        "Skeletal muscle cell (Myh4, Myhas, Mybpc2, Actn3)",
+        "CD4+ central memory T cells (CCR7+/IL7R+)",
+        "CD8+ exhausted cytotoxic T cells (PDCD1+/LAG3+/TIM3+)",
+        "Activated M2-like tumor-associated macrophages (CD163+ MRC1+)",
+        "Proliferating G2/M-phase radial glia-like neural stem cells",
+        "L2/3 intratelencephalic glutamatergic excitatory neurons",
+        "Immune Cells (Macrophages/T Cells)",
+        "Muscle Stem Cells (Satellite Cells)",
+        "Neurons: excitatory",
+        "5 - HT neurons",
+    ],
+)
+def test_validate_cell_type_label_preserves_valid_subtype_and_state_labels(label):
+    """Valid biological subtype, state, and marker-qualified labels are preserved."""
+    validated, reason = validate_cell_type_label(label)
+    assert validated == label
+    assert reason is None
+
+
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        (
+            "**Based on the provided marker genes for each cluster, I'll assign the "
+            "most likely cell type to each cluster. Here are the assignments:**"
+        ),
+        (
+            "You are an expert single-cell RNA-seq analyst specializing in cell type "
+            "annotation. Please assign the most likely cell type to each cluster."
+        ),
+        "Return one line per cluster, IN THE ORDER SHOWN BELOW, using this format:",
+        "Cluster <exact input cluster ID>: <cell type>",
+        "**Cluster_1: [data not provided]**",
+        (
+            "To determine the cell type for this cluster, we examine the marker genes "
+            "CD3D, CD3E, and CD2, which are classic T cell markers expressed across "
+            "lymphoid lineages. Therefore, this cluster is most likely T cells."
+        ),
+        "Here are the cell type annotations:",
+        "Sorry, I cannot determine the cell type without more information.",
+        "This cluster expresses high levels of MYH4 and ACTN3 indicating muscle fibers.",
+        "T cells\nB cells",
+        "```json\n{}\n```",
+        "A" * 121,
+    ],
+)
+def test_validate_cell_type_label_rejects_prompt_leakage_and_prose(malformed):
+    """Prompt echoes, instructions, and explanatory passages normalize to Unknown."""
+    validated, reason = validate_cell_type_label(malformed)
+    assert validated == "Unknown"
+    assert reason is not None
+
+
+def test_format_results_handles_issue_12_free_model_output_patterns():
+    """Regression (#75): free-model markdown preambles, sentinels, and prose are sanitized."""
+    clusters = ["Cluster_1", "Cluster_2", "Cluster_3", "Cluster_4"]
+
+    # Positional bold preamble header is dropped rather than shifting clusters
+    llama_positional = [
+        (
+            "**Based on the provided marker genes for each cluster, I'll assign the "
+            "most likely cell type to each cluster. Here are the assignments:**"
+        ),
+        "**Not provided**",
+        "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)",
+        "Fibroblast/Pericyte (Col22a1, Fras1, Lama2, Pdgfra)",
+        "Endothelial cell (Flt1, Ptprb, Podxl, Pecam1, Cdh5)",
+    ]
+    assert format_results(llama_positional, clusters) == {
+        "Cluster_1": "Unknown",
+        "Cluster_2": "Skeletal muscle cell (Myh1, Mb, Myot, Ckmt2, Mybpc1)",
+        "Cluster_3": "Fibroblast/Pericyte (Col22a1, Fras1, Lama2, Pdgfra)",
+        "Cluster_4": "Endothelial cell (Flt1, Ptprb, Podxl, Pecam1, Cdh5)",
+    }
+
+    # Markdown-wrapped labeled line and bold N/A sentinels normalize to Unknown
+    mai_labeled = [
+        "**Cluster_1: [data not provided]**",
+        "Cluster_2: Fast-twitch skeletal muscle cells (Type IIX)",
+        "Cluster_3: **[N/A]**",
+        "Cluster_4: Muscle spindle/Myotendinous junction cells",
+    ]
+    assert format_results(mai_labeled, clusters) == {
+        "Cluster_1": "Unknown",
+        "Cluster_2": "Fast-twitch skeletal muscle cells (Type IIX)",
+        "Cluster_3": "Unknown",
+        "Cluster_4": "Muscle spindle/Myotendinous junction cells",
+    }
+
+    # Explicitly labeled prompt/prose leakage is normalized to Unknown with a warning
+    with patch("mllmcelltype.utils.write_log") as mock_log:
+        leaked = format_results(
+            [
+                (
+                    "Cluster_1: **Based on the provided marker genes for each cluster, "
+                    "I'll assign the most likely cell type to each cluster. "
+                    "Here are the assignments:**"
+                ),
+                "Cluster_2: Fast-twitch oxidative skeletal muscle cells (Type IIA)",
+                (
+                    "Cluster_3: Please assign the most likely cell type to each cluster "
+                    "based on the marker genes."
+                ),
+                "Cluster_4: Satellite cells",
+            ],
+            clusters,
+        )
+
+    assert leaked == {
+        "Cluster_1": "Unknown",
+        "Cluster_2": "Fast-twitch oxidative skeletal muscle cells (Type IIA)",
+        "Cluster_3": "Unknown",
+        "Cluster_4": "Satellite cells",
+    }
+    warning_messages = [
+        call.args[0] for call in mock_log.call_args_list if call.kwargs.get("level") == "warning"
+    ]
+    assert any("Cluster_1" in msg for msg in warning_messages)
+    assert any("Cluster_3" in msg for msg in warning_messages)
+
+
+def test_format_results_reads_markdown_bold_cluster_keys():
+    """Bold cluster keys are labels, not annotation text."""
+    clusters = ["Cluster_1", "Cluster_2", "Cluster_3"]
+    lines = ["**Cluster_1**: T cells", "**Cluster_2:** B cells", "- **Cluster_3**: NK cells"]
+    assert format_results(lines, clusters) == {
+        "Cluster_1": "T cells",
+        "Cluster_2": "B cells",
+        "Cluster_3": "NK cells",
+    }
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Epithelial cells (e.g. AT2 cells)",
+        "T cells vs. NK cells",
+        "Proliferating cells (S phase). Likely T cells",
+        "Doublets (T cells + B cells)?",
+        "1. AT1 cells",
+    ],
+)
+def test_validate_cell_type_label_keeps_abbreviations_and_ordinals(label):
+    """Abbreviation periods, ordinals, and a trailing question mark are not prose."""
+    assert validate_cell_type_label(label) == (label, None)
 
 
 # Test format_discussion_report function

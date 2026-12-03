@@ -38,6 +38,7 @@ from .utils import (
     load_api_key,
     normalize_annotation,
     normalize_marker_genes_keys,
+    validate_cell_type_label,
 )
 from .validation import normalize_text, validate_bool
 
@@ -250,14 +251,21 @@ def _normalize_single_prediction_map(model_name: str, raw_results: Any) -> dict[
             raise ValueError(
                 f"Model '{model_name}' annotation for cluster '{cluster_id}' must be a string"
             )
-        annotation = raw_annotation.strip()
-        if annotation and not is_unknown_annotation(annotation):
+        validated_annotation, rejection_reason = validate_cell_type_label(raw_annotation)
+        if rejection_reason is not None:
+            write_log(
+                f"Model '{model_name}' returned malformed annotation for cluster '{cluster_id}' "
+                f"({rejection_reason}); normalized to Unknown",
+                level="warning",
+            )
+            continue
+        if validated_annotation != "Unknown":
             if cluster_id in cluster_map:
                 raise ValueError(
                     f"Model '{model_name}' has duplicate cluster ID after normalization: "
                     f"'{cluster_id}'"
                 )
-            cluster_map[cluster_id] = annotation
+            cluster_map[cluster_id] = validated_annotation
     return cluster_map
 
 
@@ -741,13 +749,16 @@ def _call_llm_with_fallback(
 
 
 def _normalize_predicted_label(label: str | None) -> str | None:
-    """Normalize parsed label and drop empty/Unknown sentinels."""
+    """Normalize parsed label and drop empty, Unknown, or malformed outputs."""
     if label is None:
         return None
     normalized = str(label).strip()
     if len(normalized) >= 2 and normalized[0] == "[" and normalized[-1] == "]":
         normalized = normalized[1:-1].strip()
-    return normalized if normalized and not is_unknown_annotation(normalized) else None
+    validated, rejection_reason = validate_cell_type_label(normalized)
+    if rejection_reason is not None or validated == "Unknown":
+        return None
+    return validated
 
 
 def _parse_standard_metrics_lines(
@@ -2488,11 +2499,64 @@ def _run_initial_annotations(
 
 
 def _clean_annotations(annotations: dict[str, Any]) -> dict[str, str]:
-    """Normalize annotation dictionary to non-empty strings."""
+    """Normalize annotation dictionary to validated cell-type labels or Unknown."""
     cleaned: dict[str, str] = {}
     for cid, ann in annotations.items():
-        cleaned[cid] = "Unknown" if is_unknown_annotation(ann) else str(ann).strip()
+        validated, _ = validate_cell_type_label(ann)
+        cleaned[cid] = validated
     return cleaned
+
+
+def _validate_initial_model_results(
+    model_results: dict[str, dict[str, str]],
+    execution: Any,
+) -> dict[str, dict[str, str]]:
+    """Validate parsed per-model annotations before consensus aggregation."""
+    validated_results: dict[str, dict[str, str]] = {}
+    for model_key, labels in model_results.items():
+        if not isinstance(labels, dict):
+            validated_results[model_key] = labels
+            continue
+        cleaned_labels: dict[str, str] = {}
+        for cluster_id, raw_label in labels.items():
+            validated_label, rejection_reason = validate_cell_type_label(raw_label)
+            cleaned_labels[cluster_id] = validated_label
+            if rejection_reason is not None:
+                write_log(
+                    f"Model '{model_key}' returned malformed annotation for cluster "
+                    f"'{cluster_id}' ({rejection_reason}); normalized to Unknown",
+                    level="warning",
+                )
+                execution.record_invalid_annotation(
+                    str(cluster_id),
+                    rejection_reason,
+                    model=model_key,
+                )
+        validated_results[model_key] = cleaned_labels
+    return validated_results
+
+
+def _build_annotation_warnings(
+    invalid_annotations: dict[str, dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Build structured, deterministic warning entries for rejected model outputs."""
+    warnings: list[dict[str, Any]] = []
+    for model_key, cluster_reasons in invalid_annotations.items():
+        if not cluster_reasons:
+            continue
+        sorted_clusters = sorted(cluster_reasons.keys(), key=cluster_sort_key)
+        warnings.append(
+            {
+                "model": model_key,
+                "clusters": sorted_clusters,
+                "reasons": {cid: cluster_reasons[cid] for cid in sorted_clusters},
+                "message": (
+                    f"Model '{model_key}' returned malformed annotation output for "
+                    f"cluster(s) {', '.join(sorted_clusters)}; normalized to Unknown."
+                ),
+            }
+        )
+    return warnings
 
 
 def _prepare_interactive_annotation_context(
@@ -2752,6 +2816,11 @@ def interactive_consensus_annotation(
             verbose=verbose,
         )
 
+        model_results = _validate_initial_model_results(model_results, execution)
+        annotation_warnings = _build_annotation_warnings(execution.invalid_annotations)
+        for warning in annotation_warnings:
+            write_log(warning["message"], level="warning")
+
         # Only models with usable initial evidence can participate in consensus.
         for key, labels in model_results.items():
             if not any(not is_unknown_annotation(label) for label in labels.values()):
@@ -2766,6 +2835,7 @@ def interactive_consensus_annotation(
         execution.consensus_candidates = [(model.provider, model.model) for model in active_models]
         metadata["model_failures"] = dict(execution.unavailable)
         metadata["successful_models"] = [model.key for model in active_models]
+        metadata["annotation_warnings"] = annotation_warnings
         if not model_results:
             write_log("No annotations were successful", level="error")
             error = "No annotations were successful"

@@ -817,6 +817,15 @@
                             <div v-if="Object.keys(results.metadata?.model_failures || {}).length" class="alert alert-warning">
                                 {{ t('unavailableModels') }}: {{ Object.keys(results.metadata.model_failures).join(', ') }}
                             </div>
+                            <div v-if="(results.metadata?.annotation_warnings || []).length" class="alert alert-warning">
+                                <i class="fas fa-exclamation-triangle"></i>
+                                <div class="alert-content">
+                                    <h4>{{ t('malformedModelOutputs') }}</h4>
+                                    <p v-for="(warning, idx) in results.metadata.annotation_warnings" :key="idx">
+                                        {{ warning.model }}: {{ (warning.clusters || []).join(', ') }}
+                                    </p>
+                                </div>
+                            </div>
                             <!-- Results Summary -->
                             <div class="results-summary">
                                 <div class="summary-card">
